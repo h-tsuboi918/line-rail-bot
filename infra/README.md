@@ -9,8 +9,8 @@ Cloud Run はリクエストベース課金、最小 0 インスタンス、1 �
 | プロジェクト新設と請求先の紐付け、API、WIF、サービスアカウントと IAM、Artifact Registry、Secret Manager のシークレット枠 | 個人 Google アカウントの ADC で `infra/bootstrap` を適用 |
 | LINE の秘密のバージョン投入 | ローカルの個人アカウント |
 | 到着駅シークレットのバージョン追加 | GitHub Actions（`sync-destination.yml`）が専用 WIF で同期 |
-| イメージのビルド・push | GitHub Actions（`deploy.yml`）が `main` push 時に専用 WIF で Artifact Registry へ push |
-| Cloud Run デプロイ | HCP Terraform の VCS 連携（`infra/deploy`）が WIF で `homebot-terraform` SA を使用して適用 |
+| イメージのビルド・push と Cloud Run イメージ更新 | GitHub Actions（`deploy.yml`）が `main` push 時に専用 WIF で Artifact Registry へ push し、Cloud Run のイメージを更新 |
+| Cloud Run のインフラ構成（CPU/メモリ/Secret/IAM 等） | HCP Terraform の VCS 連携（`infra/deploy`）が WIF で `homebot-terraform` SA を使用して適用（イメージ差し替えは `ignore_changes`） |
 | Webhook URL の登録と疎通確認 | LINE Developers コンソールを操作する担当者 |
 
 ## 1. 個人アカウントで初期構築
@@ -85,7 +85,7 @@ HCP Terraform ワークスペースで **Settings > Version Control** からこ�
 - **Environment variables**：`hcp_environment_variables` 出力の 3 項目
 - **Terraform variables**：`project_id`（GCP プロジェクト ID）、`image_digest`（push 済みの `sha256:…`）。初回投入した秘密のバージョンが 1 以外の場合は `secret_versions` も指定
 
-`main` ブランチへ push される（または **Build and push image** ワークフローを手動実行する）と、GitHub Actions が `linux/amd64` コンテナイメージをビルドして Artifact Registry へ push し、ジョブサマリに `image_digest` を出力します。`infra/deploy` 配下の変更は HCP Terraform の VCS 連携により自動で検知・適用されます。
+`main` ブランチへ push される（または **Deploy** ワークフローを手動実行する）と、GitHub Actions が `linux/amd64` コンテナイメージをビルドして Artifact Registry へ push し、そのまま `gcloud run services update` で Cloud Run のイメージを更新します。`infra/deploy` 配下のインフラ定義変更は HCP Terraform の VCS 連携により自動で検知・適用されます（イメージ変更は `ignore_changes` のため競合しません）。
 
 ローカルから手動でデプロイ・出力確認する場合は以下を実行します。
 

@@ -91,6 +91,15 @@ resource "google_cloud_run_v2_service" "homebot" {
       }
     }
   }
+
+  lifecycle {
+    # アプリのイメージ更新は GitHub Actions (deploy.yml) で行うため、Terraform 側の変更検知対象から除外する。
+    ignore_changes = [
+      template[0].containers[0].image,
+      client,
+      client_version,
+    ]
+  }
 }
 
 output "webhook_url" {

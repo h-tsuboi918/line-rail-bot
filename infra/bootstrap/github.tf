@@ -84,6 +84,18 @@ resource "google_artifact_registry_repository_iam_member" "github_deploy_writer"
   member     = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.deploy.name}/attribute.repository_id/${var.github_repository_id}"
 }
 
+resource "google_project_iam_member" "github_deploy_run_developer" {
+  project = google_project.homebot.project_id
+  role    = "roles/run.developer"
+  member  = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.deploy.name}/attribute.repository_id/${var.github_repository_id}"
+}
+
+resource "google_service_account_iam_member" "github_deploy_runtime_user" {
+  service_account_id = google_service_account.runtime.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.deploy.name}/attribute.repository_id/${var.github_repository_id}"
+}
+
 output "deploy_wif_provider" {
   value = google_iam_workload_identity_pool_provider.deploy.name
 }
