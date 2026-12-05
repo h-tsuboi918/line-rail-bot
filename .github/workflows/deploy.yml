@@ -1,4 +1,4 @@
-name: Deploy
+name: Build and push image
 
 on:
   push:
@@ -14,10 +14,10 @@ permissions:
   id-token: write
 
 jobs:
-  deploy:
-    name: Build, push, and deploy Cloud Run
+  image:
+    name: Build and push Cloud Run image
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,7 +33,6 @@ jobs:
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
       - name: Build and push container image
-        id: image
         env:
           IMAGE_REPO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/homebot/homebot
           IMAGE_TAG: ${{ github.sha }}
@@ -45,19 +44,5 @@ jobs:
             echo "Failed to resolve pushed image digest: $digest"
             exit 1
           fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - uses: hashicorp/setup-terraform@v4.0.1
-        with:
-          terraform_version: 1.16.0
-          terraform_wrapper: false
-      - name: Apply Cloud Run deployment via HCP Terraform
-        env:
-          TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
-          TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
-          TF_WORKSPACE: ${{ vars.TF_WORKSPACE }}
-        run: |
-          terraform -chdir=infra/deploy init -input=false -lockfile=readonly
-          terraform -chdir=infra/deploy apply -auto-approve -input=false \
-            -var="project_id=${{ vars.GCP_PROJECT_ID }}" \
-            -var="region=${{ vars.GCP_REGION }}" \
-            -var="image_digest=${{ steps.image.outputs.digest }}"
+          echo "Pushed image digest: $digest"
+          echo "image_digest=${digest}" >> "$GITHUB_STEP_SUMMARY"

@@ -46,7 +46,6 @@ locals {
   secrets = toset([
     "LINE_CHANNEL_SECRET",
     "LINE_CHANNEL_ACCESS_TOKEN",
-    "NORIKAE_API_KEY",
     "ROUTE_DESTINATION",
     "SUB_DESTINATION",
   ])

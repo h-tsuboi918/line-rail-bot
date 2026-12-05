@@ -9,7 +9,8 @@ Cloud Run はリクエストベース課金、最小 0 インスタンス、1 �
 | プロジェクト新設と請求先の紐付け、API、WIF、サービスアカウントと IAM、Artifact Registry、Secret Manager のシークレット枠 | 個人 Google アカウントの ADC で `infra/bootstrap` を適用 |
 | LINE の秘密のバージョン投入 | ローカルの個人アカウント |
 | 到着駅シークレットのバージョン追加 | GitHub Actions（`sync-destination.yml`）が専用 WIF で同期 |
-| イメージのビルド・push と Cloud Run デプロイ | GitHub Actions（`deploy.yml`）が `main` push 時に専用 WIF で push し、HCP Terraform の Remote 実行（`homebot-terraform` SA）で適用 |
+| イメージのビルド・push | GitHub Actions（`deploy.yml`）が `main` push 時に専用 WIF で Artifact Registry へ push |
+| Cloud Run デプロイ | HCP Terraform の VCS 連携（`infra/deploy`）が WIF で `homebot-terraform` SA を使用して適用 |
 | Webhook URL の登録と疎通確認 | LINE Developers コンソールを操作する担当者 |
 
 ## 1. 個人アカウントで初期構築
@@ -65,8 +66,6 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
 | `GCP_REGION` | デプロイ先リージョン（例: `asia-northeast1`） |
 | `GCP_DESTINATION_WIF_PROVIDER` | bootstrap の `destination_wif_provider` 出力 |
 | `GCP_DEPLOY_WIF_PROVIDER` | bootstrap の `deploy_wif_provider` 出力 |
-| `TF_CLOUD_ORGANIZATION` | HCP Terraform の組織名 |
-| `TF_WORKSPACE` | HCP Terraform のワークスペース名 |
 
 ### Repository secrets
 
@@ -74,19 +73,19 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
 | --- | --- |
 | `ROUTE_DESTINATION` | 到着駅の緯度・経度（`lat,lon`） |
 | `SUB_DESTINATION` | 途中駅名（1 行。選んだ経路で停車する場合に到着時刻を表示） |
-| `TF_API_TOKEN` | HCP Terraform の API トークン |
 
 `main` で **Sync route destination** を実行し、対象シークレットを選びます。ワークフローの権限は、両方の目的地シークレットへのバージョン追加に限定されています。
 
-## 3. HCP Terraform の設定と自動デプロイ
+## 3. HCP Terraform の VCS 連携とデプロイ
 
-HCP Terraform ワークスペースの Environment variables に `hcp_environment_variables` 出力の 3 項目を登録します。初回投入した秘密のバージョンが 1 以外の場合は、Terraform variable `secret_versions` に各秘密のバージョン番号を指定します。
+HCP Terraform ワークスペースで **Settings > Version Control** からこの GitHub リポジトリを接続し、**Terraform Working Directory** に `infra/deploy` を設定します。
 
-`main` ブランチへ push される（または **Deploy** ワークフローを手動実行する）と、GitHub Actions が以下を自動で実行します。
+ワークスペース変数には以下を登録します。
 
-1. `linux/amd64` コンテナイメージをビルドし、Artifact Registry へ push
-2. push されたイメージのダイジェスト（`sha256:…`）を取得
-3. HCP Terraform の Remote 実行経由で `infra/deploy` を `apply` し、Cloud Run を更新
+- **Environment variables**：`hcp_environment_variables` 出力の 3 項目
+- **Terraform variables**：`project_id`（GCP プロジェクト ID）、`image_digest`（push 済みの `sha256:…`）。初回投入した秘密のバージョンが 1 以外の場合は `secret_versions` も指定
+
+`main` ブランチへ push される（または **Build and push image** ワークフローを手動実行する）と、GitHub Actions が `linux/amd64` コンテナイメージをビルドして Artifact Registry へ push し、ジョブサマリに `image_digest` を出力します。`infra/deploy` 配下の変更は HCP Terraform の VCS 連携により自動で検知・適用されます。
 
 ローカルから手動でデプロイ・出力確認する場合は以下を実行します。
 
