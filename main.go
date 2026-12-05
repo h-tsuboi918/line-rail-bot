@@ -37,11 +37,12 @@ var (
 )
 
 type homeBot struct {
-	channelSecret string
-	lineAPI       *messaging_api.MessagingApiAPI
-	destination   string
-	httpClient    *http.Client
-	location      *time.Location
+	channelSecret  string
+	lineAPI        *messaging_api.MessagingApiAPI
+	destination    string
+	subDestination string
+	httpClient     *http.Client
+	location       *time.Location
 }
 
 type stationResult struct {
@@ -59,9 +60,14 @@ type transitLeg struct {
 	From      struct {
 		Name string `json:"name"`
 	} `json:"from"`
-	To struct {
-		Name string `json:"name"`
-	} `json:"to"`
+	To                transitStop   `json:"to"`
+	IntermediateStops []transitStop `json:"intermediateStops"`
+}
+
+type transitStop struct {
+	Name      string    `json:"name"`
+	Arrival   time.Time `json:"arrival"`
+	Cancelled bool      `json:"cancelled"`
 }
 
 func main() {
@@ -77,11 +83,12 @@ func main() {
 	}
 
 	bot := &homeBot{
-		channelSecret: requiredEnv("LINE_CHANNEL_SECRET"),
-		lineAPI:       lineAPI,
-		destination:   requiredEnv("ROUTE_DESTINATION"),
-		httpClient:    httpClient,
-		location:      location,
+		channelSecret:  requiredEnv("LINE_CHANNEL_SECRET"),
+		lineAPI:        lineAPI,
+		destination:    requiredEnv("ROUTE_DESTINATION"),
+		subDestination: strings.TrimSpace(os.Getenv("SUB_DESTINATION")),
+		httpClient:     httpClient,
+		location:       location,
 	}
 
 	port := os.Getenv("PORT")
@@ -266,6 +273,7 @@ func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTim
 	}
 	for _, itinerary := range result.Itineraries {
 		var first, last *transitLeg
+		var subArrival time.Time
 		for i := range itinerary.Legs {
 			leg := &itinerary.Legs[i]
 			if !isRailMode(leg.Mode) {
@@ -275,14 +283,35 @@ func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTim
 				first = leg
 			}
 			last = leg
+			if bot.subDestination == "" || !subArrival.IsZero() {
+				continue
+			}
+			for _, stop := range leg.IntermediateStops {
+				if bot.matchesSubDestination(stop) && !stop.Arrival.IsZero() {
+					subArrival = stop.Arrival
+					break
+				}
+			}
+			if subArrival.IsZero() && bot.matchesSubDestination(leg.To) {
+				subArrival = leg.EndTime
+			}
 		}
 		if first != nil && !first.StartTime.IsZero() && !last.EndTime.IsZero() {
-			return fmt.Sprintf("%s %s発\n%s %s着\nデータ提供: Transitous %s",
-				first.From.Name, first.StartTime.In(bot.location).Format("15:04"),
+			reply := fmt.Sprintf("%s %s発\n", first.From.Name, first.StartTime.In(bot.location).Format("15:04"))
+			if !subArrival.IsZero() && subArrival.After(first.StartTime) && subArrival.Before(last.EndTime) {
+				reply += fmt.Sprintf("%s %s着\n", bot.subDestination, subArrival.In(bot.location).Format("15:04"))
+			}
+			return reply + fmt.Sprintf("%s %s着\nデータ提供: Transitous %s",
 				last.To.Name, last.EndTime.In(bot.location).Format("15:04"), transitousSources), nil
 		}
 	}
 	return "", errNoRoute
+}
+
+func (bot *homeBot) matchesSubDestination(stop transitStop) bool {
+	name := strings.TrimSuffix(bot.subDestination, "駅")
+	return !stop.Cancelled && (stop.Name == name || stop.Name == name+"駅" ||
+		strings.HasPrefix(stop.Name, name+" ") || strings.HasPrefix(stop.Name, name+"駅 "))
 }
 
 func (bot *homeBot) getTransitous(ctx context.Context, path string, query url.Values, result any) error {

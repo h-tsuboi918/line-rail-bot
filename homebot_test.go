@@ -16,10 +16,31 @@ func (f routeTestTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func TestReplyForTextReturnsRailTimes(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		subDestination   string
+		intermediateLine string
+	}{
+		{name: "unset"},
+		{name: "intermediate stop", subDestination: "途中", intermediateLine: "途中 17:50着\n"},
+		{name: "transfer stop", subDestination: "乗換", intermediateLine: "乗換 18:00着\n"},
+		{name: "cancelled stop", subDestination: "運休"},
+		{name: "destination only", subDestination: "到着"},
+		{name: "outside the route", subDestination: "別経路"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			testRailTimes(t, test.subDestination, test.intermediateLine)
+		})
+	}
+}
+
+func testRailTimes(t *testing.T, subDestination, intermediateLine string) {
+	t.Helper()
 	location := time.FixedZone("JST", 9*60*60)
 	bot := homeBot{
-		destination: "35.0,139.0",
-		location:    location,
+		destination:    "35.0,139.0",
+		subDestination: subDestination,
+		location:       location,
 		httpClient: &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
 			if req.Header.Get("User-Agent") != transitousAgent {
 				t.Fatal("missing Transitous User-Agent")
@@ -35,7 +56,9 @@ func TestReplyForTextReturnsRailTimes(t *testing.T) {
 				}
 				body = `{"itineraries":[{"legs":[
 					{"mode":"WALK","startTime":"2026-12-05T08:29:00Z"},
-					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T08:34:00Z","endTime":"2026-12-05T09:18:00Z","from":{"name":"出発"},"to":{"name":"到着"}},
+					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T08:34:00Z","endTime":"2026-12-05T09:00:00Z","from":{"name":"出発"},"to":{"name":"乗換"},
+						"intermediateStops":[{"name":"途中 Intermediate","arrival":"2026-12-05T08:50:00Z"},{"name":"運休","arrival":"2026-12-05T08:55:00Z","cancelled":true}]},
+					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T09:04:00Z","endTime":"2026-12-05T09:18:00Z","from":{"name":"乗換"},"to":{"name":"到着"}},
 					{"mode":"WALK","endTime":"2026-12-05T09:21:00Z"}
 				]}]}`
 			default:
@@ -49,7 +72,7 @@ func TestReplyForTextReturnsRailTimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "出発 17:34発\n到着 18:18着\nデータ提供: Transitous " + transitousSources; reply != want {
+	if want := "出発 17:34発\n" + intermediateLine + "到着 18:18着\nデータ提供: Transitous " + transitousSources; reply != want {
 		t.Fatalf("reply = %q, want %q", reply, want)
 	}
 }
