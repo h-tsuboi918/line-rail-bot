@@ -34,6 +34,7 @@ var (
 	departureTimePattern = regexp.MustCompile(`^(.+?)[[:space:]　]*([01][0-9]|2[0-3]):?([0-5][0-9])$`)
 	invalidTimeSuffix    = regexp.MustCompile(`[[:space:]　]*[0-9]{1,2}:?[0-9]{2}$`)
 	latLonPattern        = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?,-?[0-9]+(?:\.[0-9]+)?$`)
+	errHelpRequested     = errors.New("help requested")
 	errInvalidRouteInput = errors.New("invalid route input")
 	errUnknownStation    = errors.New("unknown station")
 	errNoRoute           = errors.New("no rail route")
@@ -168,10 +169,11 @@ func (bot *homeBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 		switch {
 		case err == nil:
 			message = routeCard(route)
-		case errors.Is(err, errInvalidRouteInput):
+		case errors.Is(err, errHelpRequested):
 			reply = "駅名と任意の時刻を送ってください。例: 横浜 17:29"
-		case errors.Is(err, errUnknownStation):
-			reply = "駅が見つかりませんでした。駅名を確認して、もう一度送ってください。"
+		case errors.Is(err, errInvalidRouteInput), errors.Is(err, errUnknownStation):
+			// 通常の会話など駅名以外のメッセージには応答しない
+			continue
 		case errors.Is(err, errNoRoute):
 			reply = "指定した時刻以降の鉄道経路が見つかりませんでした。"
 		default:
@@ -318,7 +320,10 @@ func (bot *homeBot) resolveDestination(ctx context.Context) ([]string, error) {
 
 func parseRouteInput(text string, now time.Time, location *time.Location) (string, time.Time, error) {
 	text = strings.TrimSpace(text)
-	if text == "" || utf8.RuneCountInString(text) > maxStationLength || strings.Contains(text, "運行情報") || isHelpCommand(text) {
+	if isHelpCommand(text) {
+		return "", time.Time{}, errHelpRequested
+	}
+	if text == "" || utf8.RuneCountInString(text) > maxStationLength || strings.Contains(text, "運行情報") {
 		return "", time.Time{}, errInvalidRouteInput
 	}
 	now = now.In(location)
