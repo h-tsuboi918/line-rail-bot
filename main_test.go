@@ -50,16 +50,16 @@ func testRailTimes(t *testing.T, subDestinations, intermediateLine string) {
 		case "/api/v1/geocode":
 			switch req.URL.Query().Get("text") {
 			case "出発":
-				body = `[{"name":"出発","type":"STOP","modes":["BUS"]},{"name":"出発","type":"STOP","lat":35.1,"lon":139.1,"modes":["REGIONAL_RAIL"]}]`
+				body = `[{"id":"bus-1","name":"出発","type":"STOP","modes":["BUS"]},{"id":"rail-from","name":"出発","type":"STOP","lat":35.1,"lon":139.1,"modes":["REGIONAL_RAIL"]}]`
 			case "到着":
 				destGeocodeCalls++
-				body = `[{"name":"到着","type":"STOP","lat":35.0,"lon":139.0,"modes":["REGIONAL_RAIL"]}]`
+				body = `[{"id":"rail-to","name":"到着","type":"STOP","lat":35.0,"lon":139.0,"modes":["REGIONAL_RAIL"]}]`
 			default:
 				t.Fatalf("unexpected geocode query: %s", req.URL.Query().Get("text"))
 			}
 		case "/api/v5/plan":
 			query := req.URL.Query()
-			if query.Get("toPlace") != "35.000000,139.000000" || query.Get("fromPlace") != "35.100000,139.100000" || query.Get("time") != "2026-12-05T17:29:00+09:00" {
+			if query.Get("toPlace") != "rail-to" || query.Get("fromPlace") != "rail-from" || query.Get("time") != "2026-12-05T17:29:00+09:00" {
 				t.Fatalf("incorrect route parameters: %s", req.URL.RawQuery)
 			}
 			body = `{"itineraries":[{"legs":[
@@ -116,14 +116,14 @@ func TestReplyForTextPicksFastestStationCandidate(t *testing.T) {
 			switch req.URL.Query().Get("text") {
 			case "発駅":
 				body = `[
-					{"name":"発駅","type":"STOP","lat":35.100000,"lon":139.100000,"modes":["HIGHSPEED_RAIL","REGIONAL_RAIL"]},
-					{"name":"発駅","type":"STOP","lat":35.102000,"lon":139.101000,"modes":["REGIONAL_RAIL","SUBWAY"]}
+					{"id":"stop-jr","name":"発駅","type":"STOP","lat":35.100000,"lon":139.100000,"modes":["HIGHSPEED_RAIL","REGIONAL_RAIL"]},
+					{"id":"stop-sub","name":"発駅","type":"STOP","lat":35.102000,"lon":139.101000,"modes":["REGIONAL_RAIL","SUBWAY"]}
 				]`
 			case "着駅":
-				body = `[{"name":"着駅","type":"STOP","lat":35.000000,"lon":139.000000,"modes":["REGIONAL_RAIL"]}]`
+				body = `[{"id":"stop-dest","name":"着駅","type":"STOP","lat":35.000000,"lon":139.000000,"modes":["REGIONAL_RAIL"]}]`
 			}
 		case "/api/v5/plan":
-			if req.URL.Query().Get("fromPlace") == "35.100000,139.100000" {
+			if req.URL.Query().Get("fromPlace") == "stop-jr" {
 				// 遠回り路線（遅い・途中駅を通らない）
 				body = `{"itineraries":[{"legs":[
 					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T12:03:00Z","endTime":"2026-12-05T12:46:00Z","from":{"name":"発駅 Hatsueki"},"to":{"name":"着駅 Chakueki"}}
@@ -189,14 +189,14 @@ func TestBuildReplyMessage(t *testing.T) {
 		location:    location,
 	}
 
-	if msg := bot.buildReplyMessage(context.Background(), "メニュー", now); msg == nil {
-		t.Fatal("expected help message for メニュー")
+	if msg, outcome := bot.buildReplyMessage(context.Background(), "メニュー", now); msg == nil || outcome != "help" {
+		t.Fatalf("expected help message for メニュー, got msg=%#v outcome=%q", msg, outcome)
 	}
-	if msg := bot.buildReplyMessage(context.Background(), "うん", now); msg != nil {
-		t.Fatalf("expected nil reply for unknown station, got %#v", msg)
+	if msg, outcome := bot.buildReplyMessage(context.Background(), "うん", now); msg != nil || outcome != "ignored_unknown_station" {
+		t.Fatalf("expected nil reply for unknown station, got msg=%#v outcome=%q", msg, outcome)
 	}
-	if msg := bot.buildReplyMessage(context.Background(), "", now); msg != nil {
-		t.Fatalf("expected nil reply for empty message, got %#v", msg)
+	if msg, outcome := bot.buildReplyMessage(context.Background(), "", now); msg != nil || outcome != "ignored_invalid_input" {
+		t.Fatalf("expected nil reply for empty message, got msg=%#v outcome=%q", msg, outcome)
 	}
 }
 
