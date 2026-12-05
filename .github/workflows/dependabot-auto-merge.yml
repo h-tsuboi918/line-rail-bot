@@ -1,7 +1,9 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
 
 permissions:
   contents: write
@@ -10,18 +12,33 @@ permissions:
 jobs:
   dependabot:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     timeout-minutes: 5
     steps:
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       # PR のコードはチェックアウトせず、パッチ更新のみ Branch protection の必須チェック通過後に自動マージを有効化する。
       - name: Enable auto-merge for patch updates
-        if: steps.metadata.outputs.update-type == 'version-update:semver-patch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --squash "$PR_URL"
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No pull request associated with this workflow run."
+            exit 0
+          fi
+          title="$(gh pr view "$PR_NUMBER" -R "$REPO" --json title,baseRefName --jq 'select(.baseRefName == "main") | .title')"
+          if [ -z "$title" ]; then
+            echo "PR is not targeting main."
+            exit 0
+          fi
+          # タイトルの "from X.Y.Z to X.Y.W" からメジャー・マイナーが一致するパッチ更新のみを許可する。
+          if [[ "$title" =~ from[[:space:]]+v?([0-9]+)\.([0-9]+)\.[0-9]+.*[[:space:]]+to[[:space:]]+v?([0-9]+)\.([0-9]+)\.[0-9]+ ]] && \
+             [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[3]}" ] && \
+             [ "${BASH_REMATCH[2]}" = "${BASH_REMATCH[4]}" ]; then
+            gh pr merge "$PR_NUMBER" -R "$REPO" --auto --squash
+          else
+            echo "Skipping auto-merge (not a semver patch update): $title"
+          fi
