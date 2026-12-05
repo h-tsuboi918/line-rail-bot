@@ -71,8 +71,8 @@ GitHub リポジトリの **Settings > Secrets and variables > Actions** に以�
 | `GCP_PROJECT_ID` | GCP プロジェクト ID（Actions ログでマスクするため Secrets で管理） |
 | `GCP_DESTINATION_WIF_PROVIDER` | bootstrap の `destination_wif_provider` 出力 |
 | `GCP_DEPLOY_WIF_PROVIDER` | bootstrap の `deploy_wif_provider` 出力 |
-| `ROUTE_DESTINATION` | 到着駅の緯度・経度（`lat,lon`） |
-| `SUB_DESTINATION` | 途中駅名（1 行。選んだ経路で停車する場合に到着時刻を表示） |
+| `ROUTE_DESTINATION` | 到着駅名（緯度・経度の `lat,lon` 指定も可） |
+| `SUB_DESTINATIONS` | 途中駅名（1 行、カンマ区切りで複数指定可。選んだ経路で停車する場合に到着時刻を表示） |
 
 `main` で **Sync route destination** を実行し、対象シークレットを選びます。ワークフローの権限は、両方の目的地シークレットへのバージョン追加に限定されています。
 

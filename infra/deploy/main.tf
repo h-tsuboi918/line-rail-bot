@@ -32,13 +32,13 @@ variable "secret_versions" {
     LINE_CHANNEL_SECRET       = number
     LINE_CHANNEL_ACCESS_TOKEN = number
     ROUTE_DESTINATION         = number
-    SUB_DESTINATION           = number
+    SUB_DESTINATIONS          = number
   })
   default = {
     LINE_CHANNEL_SECRET       = 1
     LINE_CHANNEL_ACCESS_TOKEN = 1
     ROUTE_DESTINATION         = 1
-    SUB_DESTINATION           = 1
+    SUB_DESTINATIONS          = 1
   }
 }
 
