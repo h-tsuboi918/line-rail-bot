@@ -20,68 +20,70 @@ func (f routeTestTransport) RoundTrip(req *http.Request) (*http.Response, error)
 func TestReplyForTextReturnsRailTimes(t *testing.T) {
 	for _, test := range []struct {
 		name             string
-		destination      string
 		subDestinations  string
 		intermediateLine string
 	}{
-		{name: "unset", destination: "35.0,139.0"},
-		{name: "station name destination", destination: "到着"},
-		{name: "intermediate stop", destination: "35.0,139.0", subDestinations: "途中", intermediateLine: "途中 17:50着\n"},
-		{name: "transfer stop", destination: "35.0,139.0", subDestinations: "乗換", intermediateLine: "乗換 18:00着\n"},
-		{name: "multiple sub destinations", destination: "到着", subDestinations: "途中, 乗換, 別経路", intermediateLine: "途中 17:50着\n乗換 18:00着\n"},
-		{name: "cancelled stop", destination: "35.0,139.0", subDestinations: "運休"},
-		{name: "destination only", destination: "35.0,139.0", subDestinations: "到着"},
-		{name: "outside the route", destination: "35.0,139.0", subDestinations: "別経路"},
+		{name: "unset"},
+		{name: "intermediate stop", subDestinations: "途中", intermediateLine: "途中 17:50着\n"},
+		{name: "transfer stop", subDestinations: "乗換", intermediateLine: "乗換 18:00着\n"},
+		{name: "multiple sub destinations", subDestinations: "途中, 乗換, 別経路", intermediateLine: "途中 17:50着\n乗換 18:00着\n"},
+		{name: "cancelled stop", subDestinations: "運休"},
+		{name: "destination only", subDestinations: "到着"},
+		{name: "outside the route", subDestinations: "別経路"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			testRailTimes(t, test.destination, test.subDestinations, test.intermediateLine)
+			testRailTimes(t, test.subDestinations, test.intermediateLine)
 		})
 	}
 }
 
-func testRailTimes(t *testing.T, destination, subDestinations, intermediateLine string) {
+func testRailTimes(t *testing.T, subDestinations, intermediateLine string) {
 	t.Helper()
 	location := time.FixedZone("JST", 9*60*60)
-	bot := homeBot{
-		destination:     destination,
+	destGeocodeCalls := 0
+	client := &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("User-Agent") != transitousAgent {
+			t.Fatal("missing Transitous User-Agent")
+		}
+		var body string
+		switch req.URL.Path {
+		case "/api/v1/geocode":
+			switch req.URL.Query().Get("text") {
+			case "出発":
+				body = `[{"name":"出発","type":"STOP","modes":["BUS"]},{"name":"出発","type":"STOP","lat":35.1,"lon":139.1,"modes":["REGIONAL_RAIL"]}]`
+			case "到着":
+				destGeocodeCalls++
+				body = `[{"name":"到着","type":"STOP","lat":35.0,"lon":139.0,"modes":["REGIONAL_RAIL"]}]`
+			default:
+				t.Fatalf("unexpected geocode query: %s", req.URL.Query().Get("text"))
+			}
+		case "/api/v5/plan":
+			query := req.URL.Query()
+			if query.Get("toPlace") != "35.000000,139.000000" || query.Get("fromPlace") != "35.100000,139.100000" || query.Get("time") != "2026-12-05T17:29:00+09:00" {
+				t.Fatalf("incorrect route parameters: %s", req.URL.RawQuery)
+			}
+			body = `{"itineraries":[{"legs":[
+				{"mode":"WALK","startTime":"2026-12-05T08:29:00Z"},
+				{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T08:34:00Z","endTime":"2026-12-05T09:00:00Z","from":{"name":"出発 Shuppatsu"},"to":{"name":"乗換 Norikae"},
+					"intermediateStops":[{"name":"途中 Intermediate","arrival":"2026-12-05T08:50:00Z"},{"name":"運休 Unkyu","arrival":"2026-12-05T08:55:00Z","cancelled":true}]},
+				{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T09:04:00Z","endTime":"2026-12-05T09:18:00Z","from":{"name":"乗換 Norikae"},"to":{"name":"到着 Tōchaku"}},
+				{"mode":"WALK","endTime":"2026-12-05T09:21:00Z"}
+			]}]}`
+		default:
+			t.Fatalf("unexpected endpoint: %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+
+	bot := &railBot{
+		transitous:      newTransitousClient(client),
+		destination:     "到着",
 		subDestinations: parseSubDestinations(subDestinations),
 		location:        location,
-		httpClient: &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
-			if req.Header.Get("User-Agent") != transitousAgent {
-				t.Fatal("missing Transitous User-Agent")
-			}
-			var body string
-			switch req.URL.Path {
-			case "/api/v1/geocode":
-				switch req.URL.Query().Get("text") {
-				case "出発":
-					body = `[{"name":"出発","type":"STOP","modes":["BUS"]},{"name":"出発","type":"STOP","lat":35.1,"lon":139.1,"modes":["REGIONAL_RAIL"]}]`
-				case "到着":
-					body = `[{"name":"到着","type":"STOP","lat":35.0,"lon":139.0,"modes":["REGIONAL_RAIL"]}]`
-				default:
-					t.Fatalf("unexpected geocode query: %s", req.URL.Query().Get("text"))
-				}
-			case "/api/v5/plan":
-				query := req.URL.Query()
-				toPlace := query.Get("toPlace")
-				if (toPlace != "35.0,139.0" && toPlace != "35.000000,139.000000") || query.Get("fromPlace") != "35.100000,139.100000" || query.Get("time") != "2026-12-05T17:29:00+09:00" {
-					t.Fatalf("incorrect route parameters: %s", req.URL.RawQuery)
-				}
-				body = `{"itineraries":[{"legs":[
-					{"mode":"WALK","startTime":"2026-12-05T08:29:00Z"},
-					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T08:34:00Z","endTime":"2026-12-05T09:00:00Z","from":{"name":"出発 Shuppatsu"},"to":{"name":"乗換 Norikae"},
-						"intermediateStops":[{"name":"途中 Intermediate","arrival":"2026-12-05T08:50:00Z"},{"name":"運休 Unkyu","arrival":"2026-12-05T08:55:00Z","cancelled":true}]},
-					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T09:04:00Z","endTime":"2026-12-05T09:18:00Z","from":{"name":"乗換 Norikae"},"to":{"name":"到着 Tōchaku"}},
-					{"mode":"WALK","endTime":"2026-12-05T09:21:00Z"}
-				]}]}`
-			default:
-				t.Fatalf("unexpected endpoint: %s", req.URL.Path)
-			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})},
 	}
 
-	route, err := bot.replyForText(context.Background(), "出発 17:29", time.Date(2026, 12, 5, 12, 0, 0, 0, location))
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, location)
+	route, err := bot.replyForText(context.Background(), "出発 17:29", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,41 +97,56 @@ func testRailTimes(t *testing.T, destination, subDestinations, intermediateLine 
 	if !route.departureTime.Equal(wantTime) {
 		t.Fatalf("departureTime = %v, want %v", route.departureTime, wantTime)
 	}
+
+	// 2回目の検索では到着駅の geocode 結果がキャッシュされること
+	if _, err := bot.replyForText(context.Background(), "出発 17:29", now); err != nil {
+		t.Fatal(err)
+	}
+	if destGeocodeCalls != 1 {
+		t.Fatalf("destination geocode calls = %d, want 1", destGeocodeCalls)
+	}
 }
 
 func TestReplyForTextPicksFastestStationCandidate(t *testing.T) {
 	location := time.FixedZone("JST", 9*60*60)
-	bot := homeBot{
-		destination:     "35.000000,139.000000",
-		subDestinations: parseSubDestinations("途中駅,別駅"),
-		location:        location,
-		httpClient: &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
-			var body string
-			switch req.URL.Path {
-			case "/api/v1/geocode":
+	client := &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.Path {
+		case "/api/v1/geocode":
+			switch req.URL.Query().Get("text") {
+			case "発駅":
 				body = `[
 					{"name":"発駅","type":"STOP","lat":35.100000,"lon":139.100000,"modes":["HIGHSPEED_RAIL","REGIONAL_RAIL"]},
 					{"name":"発駅","type":"STOP","lat":35.102000,"lon":139.101000,"modes":["REGIONAL_RAIL","SUBWAY"]}
 				]`
-			case "/api/v5/plan":
-				if req.URL.Query().Get("fromPlace") == "35.100000,139.100000" {
-					// 遠回り路線（遅い・途中駅を通らない）
-					body = `{"itineraries":[{"legs":[
-						{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T12:03:00Z","endTime":"2026-12-05T12:46:00Z","from":{"name":"発駅 Hatsueki"},"to":{"name":"着駅 Chakueki"}}
-					]}]}`
-				} else {
-					// 地下鉄経由（速い・途中駅を通る）
-					body = `{"itineraries":[{"legs":[
-						{"mode":"SUBWAY","startTime":"2026-12-05T12:04:00Z","endTime":"2026-12-05T12:21:00Z","from":{"name":"発駅 Hatsueki"},"to":{"name":"乗換駅 Norikae"},
-							"intermediateStops":[{"name":"途中駅 Tochu","arrival":"2026-12-05T12:15:00Z"}]},
-						{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T12:29:00Z","endTime":"2026-12-05T12:37:00Z","from":{"name":"乗換駅 Norikae"},"to":{"name":"着駅 Chakueki"}}
-					]}]}`
-				}
-			default:
-				t.Fatalf("unexpected endpoint: %s", req.URL.Path)
+			case "着駅":
+				body = `[{"name":"着駅","type":"STOP","lat":35.000000,"lon":139.000000,"modes":["REGIONAL_RAIL"]}]`
 			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})},
+		case "/api/v5/plan":
+			if req.URL.Query().Get("fromPlace") == "35.100000,139.100000" {
+				// 遠回り路線（遅い・途中駅を通らない）
+				body = `{"itineraries":[{"legs":[
+					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T12:03:00Z","endTime":"2026-12-05T12:46:00Z","from":{"name":"発駅 Hatsueki"},"to":{"name":"着駅 Chakueki"}}
+				]}]}`
+			} else {
+				// 地下鉄経由（速い・途中駅を通る）
+				body = `{"itineraries":[{"legs":[
+					{"mode":"SUBWAY","startTime":"2026-12-05T12:04:00Z","endTime":"2026-12-05T12:21:00Z","from":{"name":"発駅 Hatsueki"},"to":{"name":"乗換駅 Norikae"},
+						"intermediateStops":[{"name":"途中駅 Tochu","arrival":"2026-12-05T12:15:00Z"}]},
+					{"mode":"REGIONAL_RAIL","startTime":"2026-12-05T12:29:00Z","endTime":"2026-12-05T12:37:00Z","from":{"name":"乗換駅 Norikae"},"to":{"name":"着駅 Chakueki"}}
+				]}]}`
+			}
+		default:
+			t.Fatalf("unexpected endpoint: %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+
+	bot := &railBot{
+		transitous:      newTransitousClient(client),
+		destination:     "着駅",
+		subDestinations: parseSubDestinations("途中駅,別駅"),
+		location:        location,
 	}
 
 	route, err := bot.replyForText(context.Background(), "発駅 21:00", time.Date(2026, 12, 5, 20, 0, 0, 0, location))
@@ -160,15 +177,26 @@ func TestIsBetterRoutePrefersLaterDepartureOnSameArrival(t *testing.T) {
 	}
 }
 
-func TestParseRouteInputHelpAndInvalid(t *testing.T) {
+func TestBuildReplyMessage(t *testing.T) {
 	location := time.FixedZone("JST", 9*60*60)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, location)
-
-	if _, _, err := parseRouteInput("メニュー", now, location); err != errHelpRequested {
-		t.Fatalf("parseRouteInput(メニュー) err = %v, want %v", err, errHelpRequested)
+	client := &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`[]`))}, nil
+	})}
+	bot := &railBot{
+		transitous:  newTransitousClient(client),
+		destination: "到着",
+		location:    location,
 	}
-	if _, _, err := parseRouteInput("", now, location); err != errInvalidRouteInput {
-		t.Fatalf("parseRouteInput(empty) err = %v, want %v", err, errInvalidRouteInput)
+
+	if msg := bot.buildReplyMessage(context.Background(), "メニュー", now); msg == nil {
+		t.Fatal("expected help message for メニュー")
+	}
+	if msg := bot.buildReplyMessage(context.Background(), "うん", now); msg != nil {
+		t.Fatalf("expected nil reply for unknown station, got %#v", msg)
+	}
+	if msg := bot.buildReplyMessage(context.Background(), "", now); msg != nil {
+		t.Fatalf("expected nil reply for empty message, got %#v", msg)
 	}
 }
 

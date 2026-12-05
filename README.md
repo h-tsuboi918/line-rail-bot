@@ -16,7 +16,7 @@ LINE で出発駅と任意の時刻を受け取り、設定した到着駅まで
 | --- | :---: | --- |
 | `LINE_CHANNEL_SECRET` | 必須 | LINE チャネルシークレット（Webhook 署名検証に使用） |
 | `LINE_CHANNEL_ACCESS_TOKEN` | 必須 | LINE チャネルアクセストークン |
-| `ROUTE_DESTINATION` | 必須 | 到着駅名（緯度・経度のカンマ区切り指定も後方互換で対応） |
+| `ROUTE_DESTINATION` | 必須 | 到着駅名 |
 | `SUB_DESTINATIONS` | 任意 | 途中駅名（カンマ区切りで複数指定可）。選んだ経路で停車する場合に到着時刻を追加表示 |
 | `PORT` | 任意 | HTTP 待受ポート（省略時 `8080`） |
 
