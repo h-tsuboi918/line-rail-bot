@@ -24,6 +24,7 @@ const (
 	transitousAPI     = "https://api.transitous.org/api"
 	transitousSources = "https://transitous.org/sources/"
 	transitousAgent   = "line-rail-bot/1.0 (+https://github.com/h-tsuboi918/line-rail-bot)"
+	jorudanSearchBase = "https://www.jorudan.co.jp/norikae/cgi/nori.cgi"
 	maxHTTPBodySize   = 1 << 20
 	maxStationLength  = 100
 )
@@ -68,6 +69,14 @@ type transitStop struct {
 	Name      string    `json:"name"`
 	Arrival   time.Time `json:"arrival"`
 	Cancelled bool      `json:"cancelled"`
+}
+
+// routeResult は経路検索の結果テキストと乗換案内リンク生成に必要な情報を保持する。
+type routeResult struct {
+	text          string
+	fromStation   string
+	toStation     string
+	departureTime time.Time
 }
 
 func main() {
@@ -144,11 +153,12 @@ func (bot *homeBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 			continue
 		}
 
-		reply, err := bot.replyForText(req.Context(), textMessage.Text, time.Now().In(bot.location))
+		route, err := bot.replyForText(req.Context(), textMessage.Text, time.Now().In(bot.location))
+		var reply string
 		var message messaging_api.MessageInterface
 		switch {
 		case err == nil:
-			message = routeCard(reply)
+			message = routeCard(route)
 		case errors.Is(err, errInvalidRouteInput):
 			reply = "駅名と任意の時刻を送ってください。例: 横浜 17:29"
 		case errors.Is(err, errUnknownStation):
@@ -176,14 +186,41 @@ func (bot *homeBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 	writer.WriteHeader(http.StatusOK)
 }
 
-func routeCard(reply string) *messaging_api.FlexMessage {
+// jorudanSearchURL は出発駅・到着駅・出発日時からジョルダン乗換案内の検索URLを生成する。
+func jorudanSearchURL(from, to string, departureTime time.Time) string {
+	params := url.Values{
+		"eki1": {strings.TrimSpace(from)},
+		"eki2": {strings.TrimSpace(to)},
+		"Dym":  {departureTime.Format("200601")},
+		"Ddd":  {departureTime.Format("02")},
+		"Dhh":  {departureTime.Format("15")},
+		"Dmn1": {strconv.Itoa(departureTime.Minute() / 10)},
+		"Dmn2": {strconv.Itoa(departureTime.Minute() % 10)},
+		"Cway": {"0"},
+		"S":    {"検索"},
+	}
+	return jorudanSearchBase + "?" + params.Encode()
+}
+
+func routeCard(route routeResult) *messaging_api.FlexMessage {
 	const title = "乗換案内検索結果"
 
-	schedule := strings.TrimSuffix(reply, "\nデータ提供: Transitous "+transitousSources)
 	bodyContents := []messaging_api.FlexComponentInterface{
-		&messaging_api.FlexText{Text: schedule, Size: "sm", Wrap: true},
-		&messaging_api.FlexText{Text: "データ提供: Transitous", Size: "xs", Color: "#666666", Margin: "md", Wrap: true},
+		&messaging_api.FlexText{Text: route.text, Size: "sm", Wrap: true},
+		// Transitous の公開API規約（Attribution Requirements）に従い、出典ページへのリンクを控えめに表示する。
+		&messaging_api.FlexText{
+			Text:   "データ提供: Transitous",
+			Size:   "xxs",
+			Color:  "#999999",
+			Margin: "md",
+			Action: &messaging_api.UriAction{
+				Label: "データの出典",
+				Uri:   transitousSources,
+			},
+		},
 	}
+
+	detailURL := jorudanSearchURL(route.fromStation, route.toStation, route.departureTime)
 
 	bubble := messaging_api.FlexBubble{
 		Header: &messaging_api.FlexBox{
@@ -209,8 +246,8 @@ func routeCard(reply string) *messaging_api.FlexMessage {
 					Style:  messaging_api.FlexButtonSTYLE_LINK,
 					Height: messaging_api.FlexButtonHEIGHT_SM,
 					Action: &messaging_api.UriAction{
-						Label: "データの出典",
-						Uri:   transitousSources,
+						Label: "詳細情報",
+						Uri:   detailURL,
 					},
 				},
 			},
@@ -225,15 +262,15 @@ func routeCard(reply string) *messaging_api.FlexMessage {
 	}
 }
 
-func (bot *homeBot) replyForText(ctx context.Context, text string, now time.Time) (string, error) {
+func (bot *homeBot) replyForText(ctx context.Context, text string, now time.Time) (routeResult, error) {
 	origin, departureTime, err := parseRouteInput(text, now, bot.location)
 	if err != nil {
-		return "", err
+		return routeResult{}, err
 	}
 
 	station, err := bot.findStation(ctx, origin)
 	if err != nil {
-		return "", err
+		return routeResult{}, err
 	}
 
 	return bot.searchRoute(ctx, station, departureTime)
@@ -310,7 +347,7 @@ func isRailMode(mode string) bool {
 	}
 }
 
-func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTime time.Time) (string, error) {
+func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTime time.Time) (routeResult, error) {
 	params := url.Values{
 		"fromPlace":      {origin},
 		"toPlace":        {bot.destination},
@@ -324,7 +361,7 @@ func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTim
 		} `json:"itineraries"`
 	}
 	if err := bot.getTransitous(ctx, "/v5/plan", params, &result); err != nil {
-		return "", err
+		return routeResult{}, err
 	}
 	for _, itinerary := range result.Itineraries {
 		var first, last *transitLeg
@@ -352,15 +389,22 @@ func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTim
 			}
 		}
 		if first != nil && !first.StartTime.IsZero() && !last.EndTime.IsZero() {
-			reply := fmt.Sprintf("%s %s発\n", first.From.Name, first.StartTime.In(bot.location).Format("15:04"))
+			startLocal := first.StartTime.In(bot.location)
+			endLocal := last.EndTime.In(bot.location)
+			reply := fmt.Sprintf("%s %s発\n", first.From.Name, startLocal.Format("15:04"))
 			if !subArrival.IsZero() && subArrival.After(first.StartTime) && subArrival.Before(last.EndTime) {
 				reply += fmt.Sprintf("%s %s着\n", bot.subDestination, subArrival.In(bot.location).Format("15:04"))
 			}
-			return reply + fmt.Sprintf("%s %s着\nデータ提供: Transitous %s",
-				last.To.Name, last.EndTime.In(bot.location).Format("15:04"), transitousSources), nil
+			reply += fmt.Sprintf("%s %s着", last.To.Name, endLocal.Format("15:04"))
+			return routeResult{
+				text:          reply,
+				fromStation:   first.From.Name,
+				toStation:     last.To.Name,
+				departureTime: startLocal,
+			}, nil
 		}
 	}
-	return "", errNoRoute
+	return routeResult{}, errNoRoute
 }
 
 func (bot *homeBot) matchesSubDestination(stop transitStop) bool {
