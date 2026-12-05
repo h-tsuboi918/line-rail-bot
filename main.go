@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/line/line-bot-sdk-go/v8/linebot/messaging_api"
@@ -22,11 +23,11 @@ import (
 
 const (
 	transitousAPI     = "https://api.transitous.org/api"
-	transitousSources = "https://transitous.org/sources/"
 	transitousAgent   = "line-rail-bot/1.0 (+https://github.com/h-tsuboi918/line-rail-bot)"
 	jorudanSearchBase = "https://www.jorudan.co.jp/norikae/cgi/nori.cgi"
 	maxHTTPBodySize   = 1 << 20
 	maxStationLength  = 100
+	maxStationCand    = 3
 )
 
 var (
@@ -77,6 +78,7 @@ type routeResult struct {
 	fromStation   string
 	toStation     string
 	departureTime time.Time
+	arrivalTime   time.Time
 }
 
 func main() {
@@ -189,75 +191,39 @@ func (bot *homeBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 // jorudanSearchURL は出発駅・到着駅・出発日時からジョルダン乗換案内の検索URLを生成する。
 func jorudanSearchURL(from, to string, departureTime time.Time) string {
 	params := url.Values{
-		"eki1": {strings.TrimSpace(from)},
-		"eki2": {strings.TrimSpace(to)},
+		"Sok":  {"1"},
+		"eki1": {normalizeStationName(from)},
+		"eki2": {normalizeStationName(to)},
 		"Dym":  {departureTime.Format("200601")},
 		"Ddd":  {departureTime.Format("02")},
 		"Dhh":  {departureTime.Format("15")},
 		"Dmn1": {strconv.Itoa(departureTime.Minute() / 10)},
 		"Dmn2": {strconv.Itoa(departureTime.Minute() % 10)},
 		"Cway": {"0"},
-		"S":    {"検索"},
 	}
 	return jorudanSearchBase + "?" + params.Encode()
 }
 
-func routeCard(route routeResult) *messaging_api.FlexMessage {
+// routeCard は旧版と同じ CarouselTemplate 形式で経路検索結果を返す。
+func routeCard(route routeResult) *messaging_api.TemplateMessage {
 	const title = "乗換案内検索結果"
-
-	bodyContents := []messaging_api.FlexComponentInterface{
-		&messaging_api.FlexText{Text: route.text, Size: "sm", Wrap: true},
-		// Transitous の公開API規約（Attribution Requirements）に従い、出典ページへのリンクを控えめに表示する。
-		&messaging_api.FlexText{
-			Text:   "データ提供: Transitous",
-			Size:   "xxs",
-			Color:  "#999999",
-			Margin: "md",
-			Action: &messaging_api.UriAction{
-				Label: "データの出典",
-				Uri:   transitousSources,
-			},
-		},
-	}
-
 	detailURL := jorudanSearchURL(route.fromStation, route.toStation, route.departureTime)
 
-	bubble := messaging_api.FlexBubble{
-		Header: &messaging_api.FlexBox{
-			Layout: messaging_api.FlexBoxLAYOUT_VERTICAL,
-			Contents: []messaging_api.FlexComponentInterface{
-				&messaging_api.FlexText{
-					Text:   title,
-					Weight: messaging_api.FlexTextWEIGHT_BOLD,
-					Size:   "md",
-					Wrap:   true,
-				},
-			},
-		},
-		Body: &messaging_api.FlexBox{
-			Layout:   messaging_api.FlexBoxLAYOUT_VERTICAL,
-			Spacing:  "sm",
-			Contents: bodyContents,
-		},
-		Footer: &messaging_api.FlexBox{
-			Layout: messaging_api.FlexBoxLAYOUT_VERTICAL,
-			Contents: []messaging_api.FlexComponentInterface{
-				&messaging_api.FlexButton{
-					Style:  messaging_api.FlexButtonSTYLE_LINK,
-					Height: messaging_api.FlexButtonHEIGHT_SM,
-					Action: &messaging_api.UriAction{
-						Label: "詳細情報",
-						Uri:   detailURL,
+	return &messaging_api.TemplateMessage{
+		AltText: title,
+		Template: &messaging_api.CarouselTemplate{
+			Columns: []messaging_api.CarouselColumn{
+				{
+					Title: title,
+					Text:  route.text,
+					Actions: []messaging_api.ActionInterface{
+						&messaging_api.UriAction{
+							Label: "詳細情報",
+							Uri:   detailURL,
+						},
 					},
 				},
 			},
-		},
-	}
-
-	return &messaging_api.FlexMessage{
-		AltText: title,
-		Contents: &messaging_api.FlexCarousel{
-			Contents: []messaging_api.FlexBubble{bubble},
 		},
 	}
 }
@@ -268,12 +234,30 @@ func (bot *homeBot) replyForText(ctx context.Context, text string, now time.Time
 		return routeResult{}, err
 	}
 
-	station, err := bot.findStation(ctx, origin)
+	stations, err := bot.findStations(ctx, origin)
 	if err != nil {
 		return routeResult{}, err
 	}
 
-	return bot.searchRoute(ctx, station, departureTime)
+	var best routeResult
+	var lastErr error
+	for _, station := range stations {
+		candidate, err := bot.searchRoute(ctx, station, departureTime)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if best.arrivalTime.IsZero() || candidate.arrivalTime.Before(best.arrivalTime) {
+			best = candidate
+		}
+	}
+	if !best.arrivalTime.IsZero() {
+		return best, nil
+	}
+	if lastErr != nil {
+		return routeResult{}, lastErr
+	}
+	return routeResult{}, errNoRoute
 }
 
 func parseRouteInput(text string, now time.Time, location *time.Location) (string, time.Time, error) {
@@ -318,24 +302,75 @@ func isHelpCommand(text string) bool {
 	}
 }
 
-func (bot *homeBot) findStation(ctx context.Context, name string) (string, error) {
+// findStations は同名かつ鉄道モードを持つ駅候補の座標を最大 maxStationCand 件まで返す。
+func (bot *homeBot) findStations(ctx context.Context, name string) ([]string, error) {
 	var results []stationResult
 	params := url.Values{"text": {name}, "language": {"ja"}, "type": {"STOP"}}
 	if err := bot.getTransitous(ctx, "/v1/geocode", params, &results); err != nil {
-		return "", err
+		return nil, err
 	}
 
+	target := strings.TrimSuffix(normalizeStationName(name), "駅")
+	seen := make(map[string]struct{}, maxStationCand)
+	stations := make([]string, 0, maxStationCand)
 	for _, result := range results {
-		if result.Type != "STOP" || strings.TrimSuffix(result.Name, "駅") != strings.TrimSuffix(name, "駅") {
+		if result.Type != "STOP" || strings.TrimSuffix(normalizeStationName(result.Name), "駅") != target {
 			continue
 		}
+		hasRail := false
 		for _, mode := range result.Modes {
 			if isRailMode(mode) {
-				return fmt.Sprintf("%f,%f", result.Lat, result.Lon), nil
+				hasRail = true
+				break
 			}
 		}
+		if !hasRail {
+			continue
+		}
+		coord := fmt.Sprintf("%f,%f", result.Lat, result.Lon)
+		if _, exists := seen[coord]; exists {
+			continue
+		}
+		seen[coord] = struct{}{}
+		stations = append(stations, coord)
+		if len(stations) >= maxStationCand {
+			break
+		}
 	}
-	return "", errUnknownStation
+	if len(stations) == 0 {
+		return nil, errUnknownStation
+	}
+	return stations, nil
+}
+
+// normalizeStationName は「日本語駅名 ローマ字」表記から末尾のアルファベット表記を除去する。
+func normalizeStationName(name string) string {
+	name = strings.TrimSpace(name)
+	idx := strings.IndexByte(name, ' ')
+	if idx <= 0 {
+		return name
+	}
+	prefix := strings.TrimSpace(name[:idx])
+	suffix := strings.TrimSpace(name[idx+1:])
+	if prefix == "" || suffix == "" {
+		return name
+	}
+	hasNonASCII := false
+	for _, r := range prefix {
+		if r > unicode.MaxASCII {
+			hasNonASCII = true
+			break
+		}
+	}
+	if !hasNonASCII {
+		return name
+	}
+	for _, r := range suffix {
+		if !unicode.Is(unicode.Latin, r) && !unicode.IsDigit(r) && !unicode.IsSpace(r) && !strings.ContainsRune("-'’./()", r) {
+			return name
+		}
+	}
+	return prefix
 }
 
 func isRailMode(mode string) bool {
@@ -391,16 +426,19 @@ func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTim
 		if first != nil && !first.StartTime.IsZero() && !last.EndTime.IsZero() {
 			startLocal := first.StartTime.In(bot.location)
 			endLocal := last.EndTime.In(bot.location)
-			reply := fmt.Sprintf("%s %s発\n", first.From.Name, startLocal.Format("15:04"))
+			fromName := normalizeStationName(first.From.Name)
+			toName := normalizeStationName(last.To.Name)
+			reply := fmt.Sprintf("%s %s発\n", fromName, startLocal.Format("15:04"))
 			if !subArrival.IsZero() && subArrival.After(first.StartTime) && subArrival.Before(last.EndTime) {
-				reply += fmt.Sprintf("%s %s着\n", bot.subDestination, subArrival.In(bot.location).Format("15:04"))
+				reply += fmt.Sprintf("%s %s着\n", normalizeStationName(bot.subDestination), subArrival.In(bot.location).Format("15:04"))
 			}
-			reply += fmt.Sprintf("%s %s着", last.To.Name, endLocal.Format("15:04"))
+			reply += fmt.Sprintf("%s %s着", toName, endLocal.Format("15:04"))
 			return routeResult{
 				text:          reply,
-				fromStation:   first.From.Name,
-				toStation:     last.To.Name,
+				fromStation:   fromName,
+				toStation:     toName,
 				departureTime: startLocal,
+				arrivalTime:   endLocal,
 			}, nil
 		}
 	}
@@ -408,9 +446,9 @@ func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTim
 }
 
 func (bot *homeBot) matchesSubDestination(stop transitStop) bool {
-	name := strings.TrimSuffix(bot.subDestination, "駅")
-	return !stop.Cancelled && (stop.Name == name || stop.Name == name+"駅" ||
-		strings.HasPrefix(stop.Name, name+" ") || strings.HasPrefix(stop.Name, name+"駅 "))
+	name := strings.TrimSuffix(normalizeStationName(bot.subDestination), "駅")
+	stopName := strings.TrimSuffix(normalizeStationName(stop.Name), "駅")
+	return !stop.Cancelled && stopName == name
 }
 
 func (bot *homeBot) getTransitous(ctx context.Context, path string, query url.Values, result any) error {
