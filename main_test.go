@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -69,28 +70,77 @@ func testRailTimes(t *testing.T, subDestination, intermediateLine string) {
 		})},
 	}
 
-	reply, err := bot.replyForText(context.Background(), "出発 17:29", time.Date(2026, 12, 5, 12, 0, 0, 0, location))
+	route, err := bot.replyForText(context.Background(), "出発 17:29", time.Date(2026, 12, 5, 12, 0, 0, 0, location))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "出発 17:34発\n" + intermediateLine + "到着 18:18着\nデータ提供: Transitous " + transitousSources; reply != want {
-		t.Fatalf("reply = %q, want %q", reply, want)
+	if want := "出発 17:34発\n" + intermediateLine + "到着 18:18着"; route.text != want {
+		t.Fatalf("route.text = %q, want %q", route.text, want)
+	}
+	if route.fromStation != "出発" || route.toStation != "到着" {
+		t.Fatalf("stations = (%q, %q), want (出発, 到着)", route.fromStation, route.toStation)
+	}
+	wantTime := time.Date(2026, 12, 5, 17, 34, 0, 0, location)
+	if !route.departureTime.Equal(wantTime) {
+		t.Fatalf("departureTime = %v, want %v", route.departureTime, wantTime)
+	}
+}
+
+func TestJorudanSearchURL(t *testing.T) {
+	location := time.FixedZone("JST", 9*60*60)
+	rawURL := jorudanSearchURL("東京", "立川", time.Date(2026, 12, 5, 8, 5, 0, 0, location))
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Scheme != "https" || parsed.Host != "www.jorudan.co.jp" || parsed.Path != "/norikae/cgi/nori.cgi" {
+		t.Fatalf("unexpected URL base: %s", rawURL)
+	}
+	q := parsed.Query()
+	for k, want := range map[string]string{
+		"eki1": "東京",
+		"eki2": "立川",
+		"Dym":  "202612",
+		"Ddd":  "05",
+		"Dhh":  "08",
+		"Dmn1": "0",
+		"Dmn2": "5",
+		"Cway": "0",
+		"S":    "検索",
+	} {
+		if got := q.Get(k); got != want {
+			t.Errorf("query[%s] = %q, want %q", k, got, want)
+		}
 	}
 }
 
 func TestRouteCard(t *testing.T) {
-	reply := "東京 08:00発\n新宿 08:15着\n立川 08:45着\nデータ提供: Transitous " + transitousSources
-	raw, err := json.Marshal(routeCard(reply))
+	location := time.FixedZone("JST", 9*60*60)
+	route := routeResult{
+		text:          "東京 08:00発\n新宿 08:15着\n立川 08:45着",
+		fromStation:   "東京",
+		toStation:     "立川",
+		departureTime: time.Date(2026, 12, 5, 8, 0, 0, 0, location),
+	}
+	raw, err := json.Marshal(routeCard(route))
 	if err != nil {
 		t.Fatal(err)
 	}
+	cardJSON := string(raw)
 	for _, want := range []string{
 		`"type":"flex"`, `"type":"carousel"`, `"type":"bubble"`,
 		"乗換案内検索結果", "東京 08:00発", "新宿 08:15着", "立川 08:45着",
-		"データ提供: Transitous", "データの出典", transitousSources,
+		"詳細情報", "https://www.jorudan.co.jp/norikae/cgi/nori.cgi?",
+		"データ提供: Transitous", transitousSources,
 	} {
-		if !strings.Contains(string(raw), want) {
-			t.Errorf("card lacks %q: %s", want, raw)
+		if !strings.Contains(cardJSON, want) {
+			t.Errorf("card lacks %q: %s", want, cardJSON)
+		}
+	}
+	if strings.Contains(cardJSON, `"type":"button"`) && strings.Contains(cardJSON, `"label":"データの出典","uri":"`+transitousSources+`"}}`) {
+		// データの出典は本文の極小テキストリンクのみとし、フッターボタンには含めない
+		if strings.Count(cardJSON, `"type":"button"`) != 1 {
+			t.Errorf("expected exactly 1 button in card: %s", cardJSON)
 		}
 	}
 }
