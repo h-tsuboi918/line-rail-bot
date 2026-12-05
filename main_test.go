@@ -20,29 +20,32 @@ func (f routeTestTransport) RoundTrip(req *http.Request) (*http.Response, error)
 func TestReplyForTextReturnsRailTimes(t *testing.T) {
 	for _, test := range []struct {
 		name             string
-		subDestination   string
+		destination      string
+		subDestinations  string
 		intermediateLine string
 	}{
-		{name: "unset"},
-		{name: "intermediate stop", subDestination: "途中", intermediateLine: "途中 17:50着\n"},
-		{name: "transfer stop", subDestination: "乗換", intermediateLine: "乗換 18:00着\n"},
-		{name: "cancelled stop", subDestination: "運休"},
-		{name: "destination only", subDestination: "到着"},
-		{name: "outside the route", subDestination: "別経路"},
+		{name: "unset", destination: "35.0,139.0"},
+		{name: "station name destination", destination: "到着"},
+		{name: "intermediate stop", destination: "35.0,139.0", subDestinations: "途中", intermediateLine: "途中 17:50着\n"},
+		{name: "transfer stop", destination: "35.0,139.0", subDestinations: "乗換", intermediateLine: "乗換 18:00着\n"},
+		{name: "multiple sub destinations", destination: "到着", subDestinations: "途中, 乗換, 別経路", intermediateLine: "途中 17:50着\n乗換 18:00着\n"},
+		{name: "cancelled stop", destination: "35.0,139.0", subDestinations: "運休"},
+		{name: "destination only", destination: "35.0,139.0", subDestinations: "到着"},
+		{name: "outside the route", destination: "35.0,139.0", subDestinations: "別経路"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			testRailTimes(t, test.subDestination, test.intermediateLine)
+			testRailTimes(t, test.destination, test.subDestinations, test.intermediateLine)
 		})
 	}
 }
 
-func testRailTimes(t *testing.T, subDestination, intermediateLine string) {
+func testRailTimes(t *testing.T, destination, subDestinations, intermediateLine string) {
 	t.Helper()
 	location := time.FixedZone("JST", 9*60*60)
 	bot := homeBot{
-		destination:    "35.0,139.0",
-		subDestination: subDestination,
-		location:       location,
+		destination:     destination,
+		subDestinations: parseSubDestinations(subDestinations),
+		location:        location,
 		httpClient: &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
 			if req.Header.Get("User-Agent") != transitousAgent {
 				t.Fatal("missing Transitous User-Agent")
@@ -50,11 +53,19 @@ func testRailTimes(t *testing.T, subDestination, intermediateLine string) {
 			var body string
 			switch req.URL.Path {
 			case "/api/v1/geocode":
-				body = `[{"name":"出発","type":"STOP","modes":["BUS"]},{"name":"出発","type":"STOP","lat":35.1,"lon":139.1,"modes":["REGIONAL_RAIL"]}]`
+				switch req.URL.Query().Get("text") {
+				case "出発":
+					body = `[{"name":"出発","type":"STOP","modes":["BUS"]},{"name":"出発","type":"STOP","lat":35.1,"lon":139.1,"modes":["REGIONAL_RAIL"]}]`
+				case "到着":
+					body = `[{"name":"到着","type":"STOP","lat":35.0,"lon":139.0,"modes":["REGIONAL_RAIL"]}]`
+				default:
+					t.Fatalf("unexpected geocode query: %s", req.URL.Query().Get("text"))
+				}
 			case "/api/v5/plan":
 				query := req.URL.Query()
-				if query.Get("toPlace") != "35.0,139.0" || query.Get("fromPlace") != "35.100000,139.100000" || query.Get("time") != "2026-12-05T17:29:00+09:00" {
-					t.Fatal("incorrect route parameters")
+				toPlace := query.Get("toPlace")
+				if (toPlace != "35.0,139.0" && toPlace != "35.000000,139.000000") || query.Get("fromPlace") != "35.100000,139.100000" || query.Get("time") != "2026-12-05T17:29:00+09:00" {
+					t.Fatalf("incorrect route parameters: %s", req.URL.RawQuery)
 				}
 				body = `{"itineraries":[{"legs":[
 					{"mode":"WALK","startTime":"2026-12-05T08:29:00Z"},
@@ -89,9 +100,9 @@ func testRailTimes(t *testing.T, subDestination, intermediateLine string) {
 func TestReplyForTextPicksFastestStationCandidate(t *testing.T) {
 	location := time.FixedZone("JST", 9*60*60)
 	bot := homeBot{
-		destination:    "35.000000,139.000000",
-		subDestination: "途中駅",
-		location:       location,
+		destination:     "35.000000,139.000000",
+		subDestinations: parseSubDestinations("途中駅,別駅"),
+		location:        location,
 		httpClient: &http.Client{Transport: routeTestTransport(func(req *http.Request) (*http.Response, error) {
 			var body string
 			switch req.URL.Path {
@@ -128,6 +139,24 @@ func TestReplyForTextPicksFastestStationCandidate(t *testing.T) {
 	want := "発駅 21:04発\n途中駅 21:15着\n着駅 21:37着"
 	if route.text != want {
 		t.Fatalf("route.text = %q, want %q", route.text, want)
+	}
+}
+
+func TestIsBetterRoutePrefersLaterDepartureOnSameArrival(t *testing.T) {
+	location := time.FixedZone("JST", 9*60*60)
+	earlier := routeResult{
+		departureTime: time.Date(2026, 12, 5, 22, 13, 0, 0, location),
+		arrivalTime:   time.Date(2026, 12, 5, 22, 51, 0, 0, location),
+	}
+	shorter := routeResult{
+		departureTime: time.Date(2026, 12, 5, 22, 16, 0, 0, location),
+		arrivalTime:   time.Date(2026, 12, 5, 22, 51, 0, 0, location),
+	}
+	if !isBetterRoute(shorter, earlier) {
+		t.Fatal("expected shorter (later departure, same arrival) route to win")
+	}
+	if isBetterRoute(earlier, shorter) {
+		t.Fatal("expected longer (earlier departure, same arrival) route not to win")
 	}
 }
 

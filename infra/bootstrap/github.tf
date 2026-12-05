@@ -38,7 +38,7 @@ resource "google_iam_workload_identity_pool_provider" "destination_sync" {
 }
 
 resource "google_secret_manager_secret_iam_member" "destination_sync" {
-  for_each  = toset(["ROUTE_DESTINATION", "SUB_DESTINATION"])
+  for_each  = toset(["ROUTE_DESTINATION", "SUB_DESTINATIONS"])
   project   = google_project.homebot.project_id
   secret_id = google_secret_manager_secret.runtime[each.key].secret_id
   role      = "roles/secretmanager.secretVersionAdder"

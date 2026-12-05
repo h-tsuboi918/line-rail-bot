@@ -8,7 +8,7 @@ on:
         type: choice
         options:
           - ROUTE_DESTINATION
-          - SUB_DESTINATION
+          - SUB_DESTINATIONS
         required: true
 
 permissions:
@@ -36,22 +36,22 @@ jobs:
         env:
           SECRET_NAME: ${{ inputs.secret }}
           ROUTE_DESTINATION: ${{ secrets.ROUTE_DESTINATION }}
-          SUB_DESTINATION: ${{ secrets.SUB_DESTINATION }}
+          SUB_DESTINATIONS: ${{ secrets.SUB_DESTINATIONS }}
         run: |
           case "$SECRET_NAME" in
             ROUTE_DESTINATION)
-              if [[ ! "$ROUTE_DESTINATION" =~ ^-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?$ ]]; then
-                echo 'Set ROUTE_DESTINATION to a latitude,longitude pair.'
+              if [[ -z "$ROUTE_DESTINATION" || "$ROUTE_DESTINATION" == *$'\n'* || "$ROUTE_DESTINATION" == *$'\r'* ]]; then
+                echo 'Set ROUTE_DESTINATION to a station name (or latitude,longitude) on one line.'
                 exit 1
               fi
               value="$ROUTE_DESTINATION"
               ;;
-            SUB_DESTINATION)
-              if [[ -z "$SUB_DESTINATION" || "$SUB_DESTINATION" == *$'\n'* || "$SUB_DESTINATION" == *$'\r'* ]]; then
-                echo 'Set SUB_DESTINATION to a station name on one line.'
+            SUB_DESTINATIONS)
+              if [[ -z "$SUB_DESTINATIONS" || "$SUB_DESTINATIONS" == *$'\n'* || "$SUB_DESTINATIONS" == *$'\r'* ]]; then
+                echo 'Set SUB_DESTINATIONS to comma-separated station names on one line.'
                 exit 1
               fi
-              value="$SUB_DESTINATION"
+              value="$SUB_DESTINATIONS"
               ;;
             *) exit 1 ;;
           esac
