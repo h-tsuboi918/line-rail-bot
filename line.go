@@ -26,7 +26,7 @@ func jorudanSearchURL(from, to string, departureTime time.Time) string {
 	return jorudanSearchBase + "?" + params.Encode()
 }
 
-// routeCard は旧版と同じ CarouselTemplate 形式で経路検索結果を返す。
+// routeCard は経路検索結果を CarouselTemplate 形式で返す。
 func routeCard(route routeResult) *messaging_api.TemplateMessage {
 	const title = "乗換案内検索結果"
 	detailURL := jorudanSearchURL(route.fromStation, route.toStation, route.departureTime)

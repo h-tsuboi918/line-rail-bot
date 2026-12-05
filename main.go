@@ -60,7 +60,6 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/line-rail-bot", bot.handleWebhook)
-	// 旧パスで登録された Webhook からのイベントも引き続き受け付ける。
 	mux.HandleFunc("/homebot", bot.handleWebhook)
 
 	server := &http.Server{
