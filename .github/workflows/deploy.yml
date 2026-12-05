@@ -1,4 +1,4 @@
-name: Build and push image
+name: Deploy
 
 on:
   push:
@@ -14,8 +14,8 @@ permissions:
   id-token: write
 
 jobs:
-  image:
-    name: Build and push Cloud Run image
+  deploy:
+    name: Build, push, and deploy Cloud Run image
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,6 +33,7 @@ jobs:
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
       - name: Build and push container image
+        id: image
         env:
           IMAGE_REPO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/homebot/homebot
           IMAGE_TAG: ${{ github.sha }}
@@ -44,5 +45,12 @@ jobs:
             echo "Failed to resolve pushed image digest: $digest"
             exit 1
           fi
-          echo "Pushed image digest: $digest"
-          echo "image_digest=${digest}" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${IMAGE_REPO}@${digest}" >> "$GITHUB_OUTPUT"
+          echo "Deployed image: \`${IMAGE_REPO}@${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Update Cloud Run service image
+        run: |
+          gcloud run services update homebot \
+            --project="${{ vars.GCP_PROJECT_ID }}" \
+            --region="${{ vars.GCP_REGION }}" \
+            --image="${{ steps.image.outputs.image_ref }}"
