@@ -160,6 +160,18 @@ func TestIsBetterRoutePrefersLaterDepartureOnSameArrival(t *testing.T) {
 	}
 }
 
+func TestParseRouteInputHelpAndInvalid(t *testing.T) {
+	location := time.FixedZone("JST", 9*60*60)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, location)
+
+	if _, _, err := parseRouteInput("メニュー", now, location); err != errHelpRequested {
+		t.Fatalf("parseRouteInput(メニュー) err = %v, want %v", err, errHelpRequested)
+	}
+	if _, _, err := parseRouteInput("", now, location); err != errInvalidRouteInput {
+		t.Fatalf("parseRouteInput(empty) err = %v, want %v", err, errInvalidRouteInput)
+	}
+}
+
 func TestNormalizeStationName(t *testing.T) {
 	for _, tc := range []struct {
 		in, want string
