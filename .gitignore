@@ -1,0 +1,12 @@
+/homebot
+.env
+.env.*
+*.log
+logs/
+
+/infra/**/.terraform/
+/infra/**/*.tfstate*
+/infra/**/*.tfplan
+/infra/**/*.tfvars
+/infra/**/crash*.log
+gha-creds-*.json

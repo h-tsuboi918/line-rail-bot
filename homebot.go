@@ -1,0 +1,304 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/line/line-bot-sdk-go/v8/linebot/messaging_api"
+	"github.com/line/line-bot-sdk-go/v8/linebot/webhook"
+)
+
+const (
+	transitousAPI     = "https://api.transitous.org/api"
+	transitousSources = "https://transitous.org/sources/"
+	transitousAgent   = "line-rail-bot/1.0 (+https://github.com/h-tsuboi918/line-rail-bot)"
+	maxHTTPBodySize   = 1 << 20
+	maxStationLength  = 100
+)
+
+var (
+	departureTimePattern = regexp.MustCompile(`^(.+?)[[:space:]　]*([01][0-9]|2[0-3]):?([0-5][0-9])$`)
+	invalidTimeSuffix    = regexp.MustCompile(`[[:space:]　]*[0-9]{1,2}:?[0-9]{2}$`)
+	errInvalidRouteInput = errors.New("invalid route input")
+	errUnknownStation    = errors.New("unknown station")
+	errNoRoute           = errors.New("no rail route")
+)
+
+type homeBot struct {
+	channelSecret string
+	lineAPI       *messaging_api.MessagingApiAPI
+	destination   string
+	httpClient    *http.Client
+	location      *time.Location
+}
+
+type stationResult struct {
+	Name  string   `json:"name"`
+	Type  string   `json:"type"`
+	Lat   float64  `json:"lat"`
+	Lon   float64  `json:"lon"`
+	Modes []string `json:"modes"`
+}
+
+type transitLeg struct {
+	Mode      string    `json:"mode"`
+	StartTime time.Time `json:"startTime"`
+	EndTime   time.Time `json:"endTime"`
+	From      struct {
+		Name string `json:"name"`
+	} `json:"from"`
+	To struct {
+		Name string `json:"name"`
+	} `json:"to"`
+}
+
+func main() {
+	location := time.FixedZone("JST", 9*60*60)
+	httpClient := &http.Client{Timeout: 8 * time.Second}
+
+	lineAPI, err := messaging_api.NewMessagingApiAPI(
+		requiredEnv("LINE_CHANNEL_ACCESS_TOKEN"),
+		messaging_api.WithHTTPClient(httpClient),
+	)
+	if err != nil {
+		log.Fatal("create LINE client: ", err)
+	}
+
+	bot := &homeBot{
+		channelSecret: requiredEnv("LINE_CHANNEL_SECRET"),
+		lineAPI:       lineAPI,
+		destination:   requiredEnv("ROUTE_DESTINATION"),
+		httpClient:    httpClient,
+		location:      location,
+	}
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/homebot", bot.handleWebhook)
+
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	log.Printf("listening on :%s", port)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal("HTTP server: ", err)
+	}
+}
+
+func requiredEnv(name string) string {
+	value := os.Getenv(name)
+	if value == "" {
+		log.Fatalf("required environment variable is empty: %s", name)
+	}
+	return value
+}
+
+func (bot *homeBot) handleWebhook(writer http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	req.Body = http.MaxBytesReader(writer, req.Body, maxHTTPBodySize)
+	callback, err := webhook.ParseRequest(bot.channelSecret, req)
+	if err != nil {
+		log.Print("invalid LINE webhook request")
+		http.Error(writer, "invalid webhook request", http.StatusBadRequest)
+		return
+	}
+
+	for _, event := range callback.Events {
+		messageEvent, ok := event.(webhook.MessageEvent)
+		if !ok {
+			continue
+		}
+		textMessage, ok := messageEvent.Message.(webhook.TextMessageContent)
+		if !ok {
+			continue
+		}
+
+		reply, err := bot.replyForText(req.Context(), textMessage.Text, time.Now().In(bot.location))
+		switch {
+		case errors.Is(err, errInvalidRouteInput):
+			reply = "駅名と任意の時刻を送ってください。例: 横浜 17:29"
+		case errors.Is(err, errUnknownStation):
+			reply = "駅が見つかりませんでした。駅名を確認して、もう一度送ってください。"
+		case errors.Is(err, errNoRoute):
+			reply = "指定した時刻以降の鉄道経路が見つかりませんでした。"
+		case err != nil:
+			log.Printf("route search failed: %v", err)
+			reply = "経路検索に失敗しました。時間をおいて再度お試しください。"
+		}
+
+		if _, err := bot.lineAPI.ReplyMessage(&messaging_api.ReplyMessageRequest{
+			ReplyToken: messageEvent.ReplyToken,
+			Messages: []messaging_api.MessageInterface{
+				messaging_api.TextMessage{Text: reply},
+			},
+		}); err != nil {
+			log.Printf("LINE reply failed: %T", err)
+		}
+	}
+
+	writer.WriteHeader(http.StatusOK)
+}
+
+func (bot *homeBot) replyForText(ctx context.Context, text string, now time.Time) (string, error) {
+	origin, departureTime, err := parseRouteInput(text, now, bot.location)
+	if err != nil {
+		return "", err
+	}
+
+	station, err := bot.findStation(ctx, origin)
+	if err != nil {
+		return "", err
+	}
+
+	return bot.searchRoute(ctx, station, departureTime)
+}
+
+func parseRouteInput(text string, now time.Time, location *time.Location) (string, time.Time, error) {
+	text = strings.TrimSpace(text)
+	if text == "" || utf8.RuneCountInString(text) > maxStationLength || strings.Contains(text, "運行情報") || isHelpCommand(text) {
+		return "", time.Time{}, errInvalidRouteInput
+	}
+	now = now.In(location)
+
+	if match := departureTimePattern.FindStringSubmatch(text); match != nil {
+		origin := strings.TrimSpace(match[1])
+		if origin == "" {
+			return "", time.Time{}, errInvalidRouteInput
+		}
+		hour, err := strconv.Atoi(match[2])
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("parse matched departure hour: %w", err)
+		}
+		minute, err := strconv.Atoi(match[3])
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("parse matched departure minute: %w", err)
+		}
+		departureTime := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, location)
+		if now.Hour() <= 1 && hour >= 22 {
+			departureTime = departureTime.AddDate(0, 0, -1)
+		}
+		return origin, departureTime, nil
+	}
+	if invalidTimeSuffix.MatchString(text) {
+		return "", time.Time{}, errInvalidRouteInput
+	}
+
+	return text, now, nil
+}
+
+func isHelpCommand(text string) bool {
+	switch text {
+	case "Bot", "ボット", "ぼっと", "Menu", "メニュー", "めにゅー":
+		return true
+	default:
+		return false
+	}
+}
+
+func (bot *homeBot) findStation(ctx context.Context, name string) (string, error) {
+	var results []stationResult
+	params := url.Values{"text": {name}, "language": {"ja"}, "type": {"STOP"}}
+	if err := bot.getTransitous(ctx, "/v1/geocode", params, &results); err != nil {
+		return "", err
+	}
+
+	for _, result := range results {
+		if result.Type != "STOP" || strings.TrimSuffix(result.Name, "駅") != strings.TrimSuffix(name, "駅") {
+			continue
+		}
+		for _, mode := range result.Modes {
+			if isRailMode(mode) {
+				return fmt.Sprintf("%f,%f", result.Lat, result.Lon), nil
+			}
+		}
+	}
+	return "", errUnknownStation
+}
+
+func isRailMode(mode string) bool {
+	switch mode {
+	case "RAIL", "REGIONAL_RAIL", "HIGH_SPEED_RAIL", "LONG_DISTANCE", "NIGHT_RAIL", "SUBWAY", "SUBURBAN", "METRO", "TRAM", "MONORAIL":
+		return true
+	default:
+		return false
+	}
+}
+
+func (bot *homeBot) searchRoute(ctx context.Context, origin string, departureTime time.Time) (string, error) {
+	params := url.Values{
+		"fromPlace":      {origin},
+		"toPlace":        {bot.destination},
+		"time":           {departureTime.Format(time.RFC3339)},
+		"transitModes":   {"RAIL,SUBWAY,SUBURBAN"},
+		"numItineraries": {"1"},
+	}
+	var result struct {
+		Itineraries []struct {
+			Legs []transitLeg `json:"legs"`
+		} `json:"itineraries"`
+	}
+	if err := bot.getTransitous(ctx, "/v5/plan", params, &result); err != nil {
+		return "", err
+	}
+	for _, itinerary := range result.Itineraries {
+		var first, last *transitLeg
+		for i := range itinerary.Legs {
+			leg := &itinerary.Legs[i]
+			if !isRailMode(leg.Mode) {
+				continue
+			}
+			if first == nil {
+				first = leg
+			}
+			last = leg
+		}
+		if first != nil && !first.StartTime.IsZero() && !last.EndTime.IsZero() {
+			return fmt.Sprintf("%s %s発\n%s %s着\nデータ提供: Transitous %s",
+				first.From.Name, first.StartTime.In(bot.location).Format("15:04"),
+				last.To.Name, last.EndTime.In(bot.location).Format("15:04"), transitousSources), nil
+		}
+	}
+	return "", errNoRoute
+}
+
+func (bot *homeBot) getTransitous(ctx context.Context, path string, query url.Values, result any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, transitousAPI+path+"?"+query.Encode(), nil)
+	if err != nil {
+		return fmt.Errorf("build Transitous %s request", path)
+	}
+	req.Header.Set("User-Agent", transitousAgent)
+	response, err := bot.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("Transitous %s request failed (%T)", path, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("Transitous %s returned HTTP %d", path, response.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4*maxHTTPBodySize)).Decode(result); err != nil {
+		return fmt.Errorf("decode Transitous %s response (%T)", path, err)
+	}
+	return nil
+}
