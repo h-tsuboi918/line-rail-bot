@@ -2,7 +2,7 @@ FROM golang:1.27.4-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY homebot.go ./
+COPY main.go ./
 RUN CGO_ENABLED=0 go build -trimpath -o /homebot .
 
 FROM debian:bookworm-slim

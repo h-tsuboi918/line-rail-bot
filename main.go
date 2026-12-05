@@ -90,6 +90,8 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/line-rail-bot", bot.handleWebhook)
+	// Keep receiving LINE events while the registered webhook URL is updated.
 	mux.HandleFunc("/homebot", bot.handleWebhook)
 
 	server := &http.Server{
