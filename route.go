@@ -189,25 +189,25 @@ func (bot *railBot) replyForText(ctx context.Context, text string, now time.Time
 	return routeResult{}, errNoRoute
 }
 
-// resolveDestination は設定された到着駅名の座標を解決し、結果をキャッシュする。
+// resolveDestination は設定された到着駅名の STOP ID を解決し、結果をキャッシュする。
 func (bot *railBot) resolveDestination(ctx context.Context) ([]string, error) {
 	bot.destMu.RLock()
-	if len(bot.destCoords) > 0 {
-		coords := bot.destCoords
+	if len(bot.destPlaces) > 0 {
+		places := bot.destPlaces
 		bot.destMu.RUnlock()
-		return coords, nil
+		return places, nil
 	}
 	bot.destMu.RUnlock()
 
-	coords, err := bot.transitous.findStations(ctx, bot.destination)
+	places, err := bot.transitous.findStations(ctx, bot.destination)
 	if err != nil {
 		return nil, err
 	}
 
 	bot.destMu.Lock()
-	bot.destCoords = coords
+	bot.destPlaces = places
 	bot.destMu.Unlock()
-	return coords, nil
+	return places, nil
 }
 
 // isBetterRoute は到着時刻が早い経路を優先し、同着の場合は出発時刻が遅い（所要時間が短い）経路を優先する。

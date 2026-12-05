@@ -21,6 +21,7 @@ type transitousClient struct {
 }
 
 type stationResult struct {
+	ID    string   `json:"id"`
 	Name  string   `json:"name"`
 	Type  string   `json:"type"`
 	Lat   float64  `json:"lat"`
@@ -53,7 +54,7 @@ func newTransitousClient(httpClient *http.Client) *transitousClient {
 	return &transitousClient{httpClient: httpClient}
 }
 
-// findStations は同名かつ鉄道モードを持つ駅候補の座標を最大 maxStationCand 件まで返す。
+// findStations は同名かつ鉄道モードを持つ駅候補の STOP ID を最大 maxStationCand 件まで返す。
 func (c *transitousClient) findStations(ctx context.Context, name string) ([]string, error) {
 	var results []stationResult
 	params := url.Values{"text": {name}, "language": {"ja"}, "type": {"STOP"}}
@@ -65,15 +66,14 @@ func (c *transitousClient) findStations(ctx context.Context, name string) ([]str
 	seen := make(map[string]struct{}, maxStationCand)
 	stations := make([]string, 0, maxStationCand)
 	for _, result := range results {
-		if result.Type != "STOP" || stationKey(result.Name) != target || !hasRailMode(result.Modes) {
+		if result.Type != "STOP" || result.ID == "" || stationKey(result.Name) != target || !hasRailMode(result.Modes) {
 			continue
 		}
-		coord := fmt.Sprintf("%f,%f", result.Lat, result.Lon)
-		if _, exists := seen[coord]; exists {
+		if _, exists := seen[result.ID]; exists {
 			continue
 		}
-		seen[coord] = struct{}{}
-		stations = append(stations, coord)
+		seen[result.ID] = struct{}{}
+		stations = append(stations, result.ID)
 		if len(stations) >= maxStationCand {
 			break
 		}

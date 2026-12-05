@@ -3,7 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -28,11 +29,41 @@ type railBot struct {
 	subDestinations []string
 	location        *time.Location
 
-	destMu     sync.RWMutex
-	destCoords []string
+	destMu      sync.RWMutex
+	destPlaces  []string
+}
+
+// initLogger は Cloud Logging 互換の JSON 構造化ロガーを初期化する。
+func initLogger() {
+	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			switch a.Key {
+			case slog.LevelKey:
+				a.Key = "severity"
+				if lvl, ok := a.Value.Any().(slog.Level); ok {
+					switch {
+					case lvl >= slog.LevelError:
+						a.Value = slog.StringValue("ERROR")
+					case lvl >= slog.LevelWarn:
+						a.Value = slog.StringValue("WARNING")
+					case lvl >= slog.LevelInfo:
+						a.Value = slog.StringValue("INFO")
+					default:
+						a.Value = slog.StringValue("DEBUG")
+					}
+				}
+			case slog.MessageKey:
+				a.Key = "message"
+			}
+			return a
+		},
+	})
+	slog.SetDefault(slog.New(handler))
 }
 
 func main() {
+	initLogger()
+
 	location := time.FixedZone("JST", 9*60*60)
 	httpClient := &http.Client{Timeout: 8 * time.Second}
 
@@ -41,7 +72,8 @@ func main() {
 		messaging_api.WithHTTPClient(httpClient),
 	)
 	if err != nil {
-		log.Fatal("create LINE client: ", err)
+		slog.Error("failed to create LINE client", "error", err)
+		os.Exit(1)
 	}
 
 	bot := &railBot{
@@ -67,16 +99,18 @@ func main() {
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	log.Printf("listening on :%s", port)
+	slog.Info("server listening", "port", port)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal("HTTP server: ", err)
+		slog.Error("HTTP server stopped", "error", err)
+		os.Exit(1)
 	}
 }
 
 func requiredEnv(name string) string {
 	value := os.Getenv(name)
 	if value == "" {
-		log.Fatalf("required environment variable is empty: %s", name)
+		slog.Error("required environment variable is empty", "env", name)
+		os.Exit(1)
 	}
 	return value
 }
@@ -90,7 +124,7 @@ func (bot *railBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 	req.Body = http.MaxBytesReader(writer, req.Body, maxHTTPBodySize)
 	callback, err := webhook.ParseRequest(bot.channelSecret, req)
 	if err != nil {
-		log.Print("invalid LINE webhook request")
+		slog.Warn("invalid LINE webhook request")
 		http.Error(writer, "invalid webhook request", http.StatusBadRequest)
 		return
 	}
@@ -105,7 +139,12 @@ func (bot *railBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 			continue
 		}
 
-		message := bot.buildReplyMessage(req.Context(), textMessage.Text, time.Now().In(bot.location))
+		start := time.Now()
+		message, outcome := bot.buildReplyMessage(req.Context(), textMessage.Text, start.In(bot.location))
+		slog.Info("processed text event",
+			"outcome", outcome,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
 		if message == nil {
 			continue
 		}
@@ -114,27 +153,28 @@ func (bot *railBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 			ReplyToken: messageEvent.ReplyToken,
 			Messages:   []messaging_api.MessageInterface{message},
 		}); err != nil {
-			log.Printf("LINE reply failed: %T", err)
+			slog.Error("LINE reply failed", "error_type", fmt.Sprintf("%T", err))
 		}
 	}
 
 	writer.WriteHeader(http.StatusOK)
 }
 
-func (bot *railBot) buildReplyMessage(ctx context.Context, text string, now time.Time) messaging_api.MessageInterface {
+func (bot *railBot) buildReplyMessage(ctx context.Context, text string, now time.Time) (messaging_api.MessageInterface, string) {
 	route, err := bot.replyForText(ctx, text, now)
 	switch {
 	case err == nil:
-		return routeCard(route)
+		return routeCard(route), "route_found"
 	case errors.Is(err, errHelpRequested):
-		return messaging_api.TextMessage{Text: "駅名と任意の時刻を送ってください。例: 横浜 17:29"}
-	case errors.Is(err, errInvalidRouteInput), errors.Is(err, errUnknownStation):
-		// 通常の会話など駅名以外のメッセージには応答しない。
-		return nil
+		return messaging_api.TextMessage{Text: "駅名と任意の時刻を送ってください。例: 横浜 17:29"}, "help"
+	case errors.Is(err, errInvalidRouteInput):
+		return nil, "ignored_invalid_input"
+	case errors.Is(err, errUnknownStation):
+		return nil, "ignored_unknown_station"
 	case errors.Is(err, errNoRoute):
-		return messaging_api.TextMessage{Text: "指定した時刻以降の鉄道経路が見つかりませんでした。"}
+		return messaging_api.TextMessage{Text: "指定した時刻以降の鉄道経路が見つかりませんでした。"}, "no_route"
 	default:
-		log.Printf("route search failed: %v", err)
-		return messaging_api.TextMessage{Text: "経路検索に失敗しました。時間をおいて再度お試しください。"}
+		slog.Error("route search failed", "error", err)
+		return messaging_api.TextMessage{Text: "経路検索に失敗しました。時間をおいて再度お試しください。"}, "error"
 	}
 }
