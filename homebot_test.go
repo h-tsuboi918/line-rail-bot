@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -74,5 +75,22 @@ func testRailTimes(t *testing.T, subDestination, intermediateLine string) {
 	}
 	if want := "出発 17:34発\n" + intermediateLine + "到着 18:18着\nデータ提供: Transitous " + transitousSources; reply != want {
 		t.Fatalf("reply = %q, want %q", reply, want)
+	}
+}
+
+func TestRouteCard(t *testing.T) {
+	reply := "東京 08:00発\n新宿 08:15着\n立川 08:45着\nデータ提供: Transitous " + transitousSources
+	raw, err := json.Marshal(routeCard(reply))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"type":"flex"`, `"type":"carousel"`, `"type":"bubble"`,
+		"乗換案内検索結果", "東京 08:00発", "新宿 08:15着", "立川 08:45着",
+		"データ提供: Transitous", "データの出典", transitousSources,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("card lacks %q: %s", want, raw)
+		}
 	}
 }

@@ -145,22 +145,28 @@ func (bot *homeBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 		}
 
 		reply, err := bot.replyForText(req.Context(), textMessage.Text, time.Now().In(bot.location))
+		var message messaging_api.MessageInterface
 		switch {
+		case err == nil:
+			message = routeCard(reply)
 		case errors.Is(err, errInvalidRouteInput):
 			reply = "駅名と任意の時刻を送ってください。例: 横浜 17:29"
 		case errors.Is(err, errUnknownStation):
 			reply = "駅が見つかりませんでした。駅名を確認して、もう一度送ってください。"
 		case errors.Is(err, errNoRoute):
 			reply = "指定した時刻以降の鉄道経路が見つかりませんでした。"
-		case err != nil:
+		default:
 			log.Printf("route search failed: %v", err)
 			reply = "経路検索に失敗しました。時間をおいて再度お試しください。"
+		}
+		if message == nil {
+			message = messaging_api.TextMessage{Text: reply}
 		}
 
 		if _, err := bot.lineAPI.ReplyMessage(&messaging_api.ReplyMessageRequest{
 			ReplyToken: messageEvent.ReplyToken,
 			Messages: []messaging_api.MessageInterface{
-				messaging_api.TextMessage{Text: reply},
+				message,
 			},
 		}); err != nil {
 			log.Printf("LINE reply failed: %T", err)
@@ -168,6 +174,55 @@ func (bot *homeBot) handleWebhook(writer http.ResponseWriter, req *http.Request)
 	}
 
 	writer.WriteHeader(http.StatusOK)
+}
+
+func routeCard(reply string) *messaging_api.FlexMessage {
+	const title = "乗換案内検索結果"
+
+	schedule := strings.TrimSuffix(reply, "\nデータ提供: Transitous "+transitousSources)
+	bodyContents := []messaging_api.FlexComponentInterface{
+		&messaging_api.FlexText{Text: schedule, Size: "sm", Wrap: true},
+		&messaging_api.FlexText{Text: "データ提供: Transitous", Size: "xs", Color: "#666666", Margin: "md", Wrap: true},
+	}
+
+	bubble := messaging_api.FlexBubble{
+		Header: &messaging_api.FlexBox{
+			Layout: messaging_api.FlexBoxLAYOUT_VERTICAL,
+			Contents: []messaging_api.FlexComponentInterface{
+				&messaging_api.FlexText{
+					Text:   title,
+					Weight: messaging_api.FlexTextWEIGHT_BOLD,
+					Size:   "md",
+					Wrap:   true,
+				},
+			},
+		},
+		Body: &messaging_api.FlexBox{
+			Layout:   messaging_api.FlexBoxLAYOUT_VERTICAL,
+			Spacing:  "sm",
+			Contents: bodyContents,
+		},
+		Footer: &messaging_api.FlexBox{
+			Layout: messaging_api.FlexBoxLAYOUT_VERTICAL,
+			Contents: []messaging_api.FlexComponentInterface{
+				&messaging_api.FlexButton{
+					Style:  messaging_api.FlexButtonSTYLE_LINK,
+					Height: messaging_api.FlexButtonHEIGHT_SM,
+					Action: &messaging_api.UriAction{
+						Label: "データの出典",
+						Uri:   transitousSources,
+					},
+				},
+			},
+		},
+	}
+
+	return &messaging_api.FlexMessage{
+		AltText: title,
+		Contents: &messaging_api.FlexCarousel{
+			Contents: []messaging_api.FlexBubble{bubble},
+		},
+	}
 }
 
 func (bot *homeBot) replyForText(ctx context.Context, text string, now time.Time) (string, error) {
