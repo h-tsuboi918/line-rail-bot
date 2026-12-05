@@ -29,8 +29,8 @@ type railBot struct {
 	subDestinations []string
 	location        *time.Location
 
-	destMu      sync.RWMutex
-	destPlaces  []string
+	destMu     sync.RWMutex
+	destPlaces []string
 }
 
 // initLogger は Cloud Logging 互換の JSON 構造化ロガーを初期化する。
