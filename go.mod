@@ -4,4 +4,4 @@ go 1.27.0
 
 toolchain go1.27.4
 
-require github.com/line/line-bot-sdk-go/v8 v8.23.0
+require github.com/line/line-bot-sdk-go/v8 v8.24.0
